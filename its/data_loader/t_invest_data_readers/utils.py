@@ -1,26 +1,48 @@
+import datetime
+import types
+from dataclasses import fields, is_dataclass
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import pandas as pd
 from t_tech.invest import (
+    AssetsRequest,
     AsyncClient,
+    CandleInterval,
+    InstrumentStatus,
+    InstrumentType,
     MoneyValue,
     Quotation,
     TradeDirection,
     utils,
-    InstrumentType,
-    InstrumentStatus,
-    AssetsRequest,
 )
-import types
-
-from decimal import Decimal
-from dataclasses import fields, is_dataclass
-import datetime
-from zoneinfo import ZoneInfo
 from t_tech.invest.schemas import (
     IndicativeResponse,
 )
 
-import pandas as pd
-
 MARKET_TIME_ZONE = ZoneInfo("Europe/Moscow")
+
+
+def candle_interval_step(interval: CandleInterval) -> pd.Timedelta | pd.DateOffset:
+    steps = {
+        CandleInterval.CANDLE_INTERVAL_5_SEC: pd.Timedelta(seconds=5),
+        CandleInterval.CANDLE_INTERVAL_10_SEC: pd.Timedelta(seconds=10),
+        CandleInterval.CANDLE_INTERVAL_30_SEC: pd.Timedelta(seconds=30),
+        CandleInterval.CANDLE_INTERVAL_1_MIN: pd.Timedelta(minutes=1),
+        CandleInterval.CANDLE_INTERVAL_2_MIN: pd.Timedelta(minutes=2),
+        CandleInterval.CANDLE_INTERVAL_3_MIN: pd.Timedelta(minutes=3),
+        CandleInterval.CANDLE_INTERVAL_5_MIN: pd.Timedelta(minutes=5),
+        CandleInterval.CANDLE_INTERVAL_10_MIN: pd.Timedelta(minutes=10),
+        CandleInterval.CANDLE_INTERVAL_15_MIN: pd.Timedelta(minutes=15),
+        CandleInterval.CANDLE_INTERVAL_30_MIN: pd.Timedelta(minutes=30),
+        CandleInterval.CANDLE_INTERVAL_HOUR: pd.Timedelta(hours=1),
+        CandleInterval.CANDLE_INTERVAL_2_HOUR: pd.Timedelta(hours=2),
+        CandleInterval.CANDLE_INTERVAL_4_HOUR: pd.Timedelta(hours=4),
+        CandleInterval.CANDLE_INTERVAL_DAY: pd.Timedelta(days=1),
+        CandleInterval.CANDLE_INTERVAL_WEEK: pd.Timedelta(weeks=1),
+        CandleInterval.CANDLE_INTERVAL_MONTH: pd.DateOffset(months=1),
+    }
+    return steps.get(interval, pd.Timedelta(nanoseconds=1))
 
 
 async def get_max_requests_per_second(token: str) -> float:

@@ -6,6 +6,8 @@ COPY ui/launchpad-ui/package*.json ./
 RUN npm ci
 
 COPY ui/launchpad-ui ./
+ARG VITE_JUPYTER_PORT=8889
+ARG VITE_MLFLOW_PORT=5001
 RUN npm run build
 
 FROM nginx:1.27-alpine

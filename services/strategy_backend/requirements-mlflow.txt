@@ -1,0 +1,2 @@
+mlflow-skinny==3.18.0
+skops==0.16.0

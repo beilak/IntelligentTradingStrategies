@@ -12,7 +12,13 @@ from loguru import logger
 from t_tech.invest import AsyncClient, CandleInterval
 from t_tech.invest.exceptions import AioRequestError
 
-from .utils import dataclasses_to_dict, get_max_requests_per_second
+from its.data_loader import feast_store
+
+from .utils import (
+    candle_interval_step,
+    dataclasses_to_dict,
+    get_max_requests_per_second,
+)
 
 CACHE_DIR = Path(__file__).resolve().parents[2] / "data"
 CACHE_FILE_PREFIX = "prices_moex"
@@ -94,30 +100,8 @@ def _get_cache_path(interval: CandleInterval) -> Path:
     return CACHE_DIR / f"{CACHE_FILE_PREFIX}_{suffix}.csv"
 
 
-def _interval_step(interval: CandleInterval):
-    steps = {
-        CandleInterval.CANDLE_INTERVAL_5_SEC: pd.Timedelta(seconds=5),
-        CandleInterval.CANDLE_INTERVAL_10_SEC: pd.Timedelta(seconds=10),
-        CandleInterval.CANDLE_INTERVAL_30_SEC: pd.Timedelta(seconds=30),
-        CandleInterval.CANDLE_INTERVAL_1_MIN: pd.Timedelta(minutes=1),
-        CandleInterval.CANDLE_INTERVAL_2_MIN: pd.Timedelta(minutes=2),
-        CandleInterval.CANDLE_INTERVAL_3_MIN: pd.Timedelta(minutes=3),
-        CandleInterval.CANDLE_INTERVAL_5_MIN: pd.Timedelta(minutes=5),
-        CandleInterval.CANDLE_INTERVAL_10_MIN: pd.Timedelta(minutes=10),
-        CandleInterval.CANDLE_INTERVAL_15_MIN: pd.Timedelta(minutes=15),
-        CandleInterval.CANDLE_INTERVAL_30_MIN: pd.Timedelta(minutes=30),
-        CandleInterval.CANDLE_INTERVAL_HOUR: pd.Timedelta(hours=1),
-        CandleInterval.CANDLE_INTERVAL_2_HOUR: pd.Timedelta(hours=2),
-        CandleInterval.CANDLE_INTERVAL_4_HOUR: pd.Timedelta(hours=4),
-        CandleInterval.CANDLE_INTERVAL_DAY: pd.Timedelta(days=1),
-        CandleInterval.CANDLE_INTERVAL_WEEK: pd.Timedelta(weeks=1),
-        CandleInterval.CANDLE_INTERVAL_MONTH: pd.DateOffset(months=1),
-    }
-    return steps.get(interval, pd.Timedelta(nanoseconds=1))
-
-
 def _shift_timestamp(value: pd.Timestamp, interval: CandleInterval) -> pd.Timestamp:
-    return pd.Timestamp(value + _interval_step(interval))
+    return pd.Timestamp(value + candle_interval_step(interval))
 
 
 def _floor_to_candle_start(
@@ -131,7 +115,7 @@ def _floor_to_candle_start(
     if interval == CandleInterval.CANDLE_INTERVAL_WEEK:
         return timestamp.to_period("W-SUN").start_time
 
-    return timestamp.floor(_interval_step(interval))
+    return timestamp.floor(candle_interval_step(interval))
 
 
 def _ceil_to_candle_start(
@@ -160,7 +144,7 @@ def _previous_timestamp(
     value: pd.Timestamp,
     interval: CandleInterval,
 ) -> pd.Timestamp:
-    return pd.Timestamp(value - _interval_step(interval))
+    return pd.Timestamp(value - candle_interval_step(interval))
 
 
 def _market_timestamp_to_utc_datetime(value: pd.Timestamp):
@@ -769,9 +753,11 @@ async def get_prices(
     if cached_prices.empty and downloaded_prices.empty:
         return pd.DataFrame()
 
-    return _finalize_prices(
+    prices = _finalize_prices(
         pd.concat(
             [cached_prices, downloaded_prices], axis=0, ignore_index=True, sort=False
         ),
         is_complete=is_complete,
     )
+    await feast_store.save_prices(prices, interval)
+    return prices

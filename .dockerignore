@@ -12,3 +12,4 @@ ui/data-ui/dist
 ui/strategy-ui/node_modules
 ui/strategy-ui/dist
 its/data
+infra/feast/feature_repo/data/t_invest_*/

@@ -6,6 +6,7 @@ import {
   Boxes,
   CandlestickChart,
   CircleHelp,
+  Database,
   DatabaseZap,
   Dna,
   Globe2,
@@ -14,6 +15,7 @@ import {
   LineChart,
   Loader2,
   LogOut,
+  NotebookPen,
   Play,
   ShieldCheck,
   UserCircle,
@@ -62,6 +64,15 @@ const messages = {
     dataTitle: "Данные рынка",
     dataSubtitle: "Котировки, инструменты, дивиденды и источники данных",
     dataBody: "Быстрый просмотр T-Invest/MOEX данных, свечей, объемов и справочников бумаг.",
+    feastTitle: "Feature Store",
+    feastSubtitle: "Витрина признаков и онлайн-значения",
+    feastBody: "Просмотр feature views, сущностей, источников данных и значений онлайн-витрины Feast.",
+    notebookTitle: "JupyterLab",
+    notebookSubtitle: "Обучение ML-моделей",
+    notebookBody: "Обучайте модели на данных DataHub и сохраняйте результаты экспериментов в MLflow.",
+    registryTitle: "Реестр ML-моделей",
+    registrySubtitle: "Версии моделей в MLflow",
+    registryBody: "Откройте версию модели, чтобы посмотреть параметры обучения, метрики и исходный эксперимент.",
     strategyTitle: "Торговая стратегия",
     strategySubtitle: "Компоненты моделей, CPCV, WalkForward и Backtesting",
     strategyBody: "Рабочая зона модельера: registry компонентов, состав стратегии и отчеты тестирования.",
@@ -103,6 +114,15 @@ const messages = {
     dataTitle: "Market Data",
     dataSubtitle: "Quotes, instruments, dividends, and data sources",
     dataBody: "Fast access to T-Invest/MOEX candles, volumes, instruments, and reference data.",
+    feastTitle: "Feature Store",
+    feastSubtitle: "Feature views and online values",
+    feastBody: "Browse Feast feature views, entities, data sources, and online feature values.",
+    notebookTitle: "JupyterLab",
+    notebookSubtitle: "ML training workspace",
+    notebookBody: "Train models on DataHub prices and log experiments to MLflow.",
+    registryTitle: "ML Model Registry",
+    registrySubtitle: "Model versions in MLflow",
+    registryBody: "Open a model version to inspect its training parameters, metrics, and source run.",
     strategyTitle: "Trading Strategy",
     strategySubtitle: "Model components, CPCV, WalkForward, and Backtesting",
     strategyBody: "Modeler workspace: component registry, strategy composition, and testing reports.",
@@ -184,6 +204,17 @@ const tiles = computed(() => {
       accent: "#66d9ef",
       metrics: ["Stocks", "Candles", "Dividends"],
     });
+
+    items.push({
+      id: "feast",
+      title: t.value.feastTitle,
+      subtitle: t.value.feastSubtitle,
+      body: t.value.feastBody,
+      href: "/feast/",
+      icon: Database,
+      accent: "#b48cf2",
+      metrics: locale.value === "ru" ? ["Feature views", "Сущности", "Online"] : ["Feature views", "Entities", "Online"],
+    });
   }
 
   if (hasPermission("strategy.model.read") || hasPermission("strategy.component.read")) {
@@ -196,6 +227,32 @@ const tiles = computed(() => {
       icon: Boxes,
       accent: "#ffcc66",
       metrics: ["Registry", "CPCV", "Backtest"],
+    });
+  }
+
+  if (hasPermission("strategy.model.create")) {
+    items.push({
+      id: "jupyter",
+      title: t.value.notebookTitle,
+      subtitle: t.value.notebookSubtitle,
+      body: t.value.notebookBody,
+      href: localAppUrl(import.meta.env.VITE_JUPYTER_PORT || "8889", "/lab"),
+      icon: NotebookPen,
+      accent: "#ffab73",
+      metrics: ["Python", "scikit-learn"],
+    });
+  }
+
+  if (hasPermission("strategy.model.read")) {
+    items.push({
+      id: "mlflow",
+      title: t.value.registryTitle,
+      subtitle: t.value.registrySubtitle,
+      body: t.value.registryBody,
+      href: localAppUrl(import.meta.env.VITE_MLFLOW_PORT || "5001", "/#/models"),
+      icon: Layers3,
+      accent: "#92b9ff",
+      metrics: ["MLflow"],
     });
   }
 
@@ -274,6 +331,12 @@ function clearAuthTokens() {
 
 function hasPermission(permission: string): boolean {
   return currentUser.value?.permissions.includes(permission) ?? false;
+}
+
+function localAppUrl(port: string, path: string): string {
+  const url = new URL(path, window.location.origin);
+  url.port = port;
+  return url.href;
 }
 
 function finishAuth(user: User) {

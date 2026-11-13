@@ -28,6 +28,7 @@ t-tech-investments = {version = ">=0.3.5", source = "tbank"}
 aiometer = ">=1.0.0"
 loguru = ">=0.7.3"
 pandas = ">2.0.0,<3.0.0"
+pyarrow = ">=26.0.0,<27"
 async-lru = ">=2.3.0"
 skfolio = ">=0.20.1"
 vectorbt = ">=1.0.0"

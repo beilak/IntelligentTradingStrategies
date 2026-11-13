@@ -10,6 +10,8 @@ from loguru import logger
 from t_tech.invest import AsyncClient, GetDividendsResponse
 from t_tech.invest.exceptions import AioRequestError
 
+from its.data_loader import feast_store
+
 from .utils import dataclasses_to_dict, get_max_requests_per_second
 
 CACHE_DIR = Path(__file__).resolve().parents[2] / "data"
@@ -473,6 +475,7 @@ async def get_dividends(
     )
 
     if all(not ranges for ranges in missing_ranges.values()):
+        await feast_store.save_dividends(cached_dividends)
         return cached_dividends
 
     downloaded_dividends, _ = await _download_dividends(
@@ -496,4 +499,5 @@ async def get_dividends(
             .reset_index(drop=True)
         )
 
+    await feast_store.save_dividends(all_dividends)
     return all_dividends

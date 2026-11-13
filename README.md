@@ -29,10 +29,22 @@ UI отдельно показывает число целей модели и �
 docker compose up --build
 ```
 
+> Внутренние хосты `opensource.tbank.ru` (Poetry-источник `tbank`) и
+> `invest-public-api.tinkoff.ru` подписаны CA «Russian Trusted», которого нет в
+> стандартном trust store Docker-образов. Корневой и промежуточный сертификаты
+> лежат в `infra/certs/russian-trusted-ca.crt` и устанавливаются в Python-образы
+> на этапе сборки, поэтому дополнительная настройка не нужна.
+
 После запуска:
 
 - UI данных: http://localhost:8080/data/
 - API данных: http://localhost:8080/api/data/
+- Feast UI: http://localhost:8080/feast/ (redirect на http://localhost:8888/)
+- API Feast: http://localhost:8080/api/feast/
+- JupyterLab для обучения моделей: http://localhost:8889/lab (вход по токену
+  `JUPYTER_TOKEN` из `.env`; если токен не задан, случайный печатается в
+  `docker compose logs jupyter`)
+- Реестр ML-моделей: http://localhost:5001/#/models
 - UI стратегий: http://localhost:8080/strategies/
 - API стратегий: http://localhost:8080/api/strategies/
 - UI Execution: http://localhost:8080/execution/
@@ -118,13 +130,122 @@ ITS_GATEWAY_PORT=8090 docker compose up --build
 
 - `data-backend` - Python, FastAPI, asyncio. Отдает инструменты и свечи из Tinkoff Invest.
 - `data-ui` - Vue 3 UI для визуализации рыночных данных, dark mode, RU/EN.
+- `feast` - Feast feature server с SQL registry и online store в PostgreSQL.
+- `feast-ui` - Web UI Feast для просмотра feature views, сущностей и источников данных.
 - `strategy-backend` - Python, FastAPI. Отдает registry компонентов и готовых стратегий.
 - `strategy-ui` - Vue 3 UI для модельеров торговых стратегий, dark mode, RU/EN.
 - `execution-backend` - Python, FastAPI. Читает счета T-Invest, принимает ручные заявки и исполняет подтвержденные планы ребалансировки production-стратегий.
 - `execution-ui` - Vue 3 UI личного кабинета брокерских счетов.
 - `tech-system-backend` - Python, FastAPI. Технические API платформы, включая auth/JWT.
 - `tech-system-ui` - Vue 3 UI для входа и регистрации.
-- `nginx-gateway` - единая точка входа, маршрутизирует `/data/` в UI и `/api/data/` в backend.
+- `nginx-gateway` - единая точка входа, маршрутизирует `/data/` в UI, `/api/data/` в backend, `/api/feast/` в feature server и `/feast/` в Feast UI.
+
+## Feature Store (Feast)
+
+Feast разворачивается сервисами `feast` (feature server) и `feast-ui` (web UI).
+Feature repo находится в `infra/feast/feature_repo/`, при старте контейнер
+`feast-init` выполняет `feast apply`. Версия образа задается через `FEAST_VERSION`
+(по умолчанию `0.67.0`).
+
+Persistent storage:
+
+- SQL registry и online store используют PostgreSQL (`postgres-data`);
+- данные file offline store и артефакты feature repo хранятся в volume `feast-data`;
+- параметры подключения задаются через `FEAST_POSTGRES_*` и по умолчанию
+  совпадают с `POSTGRES_*`.
+
+Feast UI доступен на http://localhost:8080/feast/ (redirect на порт 8888).
+Порт можно переопределить через `FEAST_UI_PORT`, но redirect в `infra/nginx/nginx.conf`
+нужно обновить вручную, если он отличается от 8888.
+
+### Запись цен и дивидендов из DataHub
+
+По умолчанию загрузчики используют CSV. Для теста параллельной записи в CSV и
+Feast укажи в `.env` путь общего тома внутри контейнеров.
+
+```dotenv
+TINVEST_FEAST_DATA_DIR=/opt/app-root/src/feature_repo/data
+```
+
+Пересобери и запусти сервисы.
+
+```bash
+docker compose up -d --build data-backend feast feast-ui
+```
+
+Запроси цены или дивиденды через DataHub. В offline store попадут строки
+запрошенного диапазона, в том числе прочитанные из CSV. Так можно перенести
+нужную историю повторным запросом. Если запись в Feast завершилась ошибкой,
+исправь причину и повтори запрос. Для возврата к записи только в CSV очисти
+переменную и выполни `docker compose up -d data-backend`.
+
+| Feature view | Ключи | Время события в UTC |
+| --- | --- | --- |
+| `t_invest_prices` | `figi`, `candle_interval` (например, `CANDLE_INTERVAL_DAY`) | Начало свечи плюс её интервал. Поле `time` хранит начало свечи, `is_complete` — признак завершения. |
+| `t_invest_dividends` | `figi` | Дата выплаты `payment_date`. |
+
+Пока одна из двух таблиц пуста, запрашивай каждую view отдельно. В Feast
+0.67 совместный исторический запрос к заполненной и пустой view может завершиться
+ошибкой Dask при объединении по времени.
+
+Проверить дневную цену на выбранный момент можно из контейнера Feast.
+Подставь FIGI и дату из своего запроса.
+
+```bash
+docker compose exec -T feast python - <<'PY'
+import pandas as pd
+from feast import FeatureStore
+
+store = FeatureStore(repo_path=".")
+entities = pd.DataFrame({
+    "figi": ["BBG004730N88"],
+    "candle_interval": ["CANDLE_INTERVAL_DAY"],
+    "event_timestamp": [pd.Timestamp("2025-01-15", tz="UTC")],
+})
+print(store.get_historical_features(entities, ["t_invest_prices:close"]).to_df())
+PY
+```
+
+Для online API материализуй загруженный диапазон, например
+`docker compose exec feast feast materialize --views t_invest_prices 2025-01-01T00:00:00 2025-02-01T00:00:00`.
+
+## Обучение и регистрация ML-модели
+
+JupyterLab и MLflow входят в стандартный локальный стек. Чтобы обновить
+существующую установку, пересобери сервисы из корня репозитория.
+
+```bash
+docker compose up -d --build mlflow jupyter strategy-backend launchpad-ui nginx-gateway
+```
+
+1. Открой JupyterLab из Launchpad под ролью Quant Researcher. При первом входе
+   получи токен командой `docker compose exec jupyter jupyter server list` и введи
+   его на странице входа JupyterLab.
+2. Открой `next_day_return.ipynb`, выбери FIGI и период истории, выполни ячейки
+   по порядку. При запросе данных введи email и пароль ITS. Нужны право
+   `data.prices.read` и настроенный в Data Hub токен T-Invest. Ноутбук получает
+   завершённые дневные свечи через API, обучает регрессию Ridge и оценивает её
+   на более позднем периоде.
+3. В Launchpad открой «Реестр ML-моделей», выбери `its-next-day-return` и версию.
+   Перейди по ссылке на исходный запуск для просмотра параметров обучения и метрик.
+   Каждый успешный запуск ноутбука создаёт новую версию модели.
+4. В стратегии загрузи выбранную версию один раз и передай в неё таблицу признаков
+   с теми же столбцами и расчётами, что и в обучающем ноутбуке. Номер версии
+   позволяет повторить бэктест с тем же артефактом.
+
+```python
+from its.strategies.model_registry import load_registered_model
+
+model = load_registered_model("its-next-day-return", version=1)
+predicted_returns = model.predict(features)
+```
+
+Внутри Compose ноутбук и сервис стратегий используют `http://mlflow:5000`. На
+хосте интерфейсы доступны через loopback. Порты задаются переменными
+`JUPYTER_PORT` и `MLFLOW_PORT` в `.env`. После их изменения пересобери
+Launchpad для обновления ссылок. Ноутбуки хранятся в томе `jupyter-notebooks`,
+эксперименты, версии и артефакты — в `mlflow-data`. Это общее рабочее
+пространство для одного локального пользователя. [Документация MLflow Model Registry](https://mlflow.org/docs/latest/ml/model-registry/workflow/)
 
 ## Структура
 
@@ -136,6 +257,7 @@ ui/strategy-ui/          # Vue UI сервиса торговых стратег
 ui/execution-ui/         # Vue UI исполнительной подсистемы
 ui/tech-system-ui/       # Vue UI технической подсистемы
 its/execution/           # логика Execution и адаптер T-Invest
+infra/feast/             # feature repo и Dockerfile Feast
 infra/nginx/             # gateway nginx
 docker-compose.yml       # общая оркестрация
 ```

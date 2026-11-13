@@ -1,0 +1,6 @@
+jupyterlab==4.6.6
+mlflow==3.18.0
+pandas==2.3.3
+requests>=2.32,<3
+scikit-learn==1.9.0
+skops==0.16.0

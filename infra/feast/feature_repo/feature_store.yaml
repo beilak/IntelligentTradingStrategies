@@ -1,0 +1,27 @@
+project: its
+provider: local
+
+# Feast expands ${VAR} before parsing this file, so the deployment can reuse
+# the platform PostgreSQL credentials without baking them into the image.
+registry:
+  registry_type: sql
+  path: "postgresql+psycopg://${FEAST_POSTGRES_USER}:${FEAST_POSTGRES_PASSWORD}@${FEAST_POSTGRES_HOST}:${FEAST_POSTGRES_PORT}/${FEAST_POSTGRES_DB}?sslmode=disable"
+  cache_ttl_seconds: 10
+  sqlalchemy_config_kwargs:
+    echo: false
+    pool_pre_ping: true
+
+online_store:
+  type: postgres
+  host: ${FEAST_POSTGRES_HOST}
+  port: ${FEAST_POSTGRES_PORT}
+  database: ${FEAST_POSTGRES_DB}
+  db_schema: feast_online
+  user: ${FEAST_POSTGRES_USER}
+  password: "${FEAST_POSTGRES_PASSWORD}"
+  sslmode: disable
+
+offline_store:
+  type: file
+
+entity_key_serialization_version: 3

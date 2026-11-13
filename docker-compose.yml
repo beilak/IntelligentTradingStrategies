@@ -9,6 +9,24 @@ x-auth-jwt-environment: &auth-jwt-environment
   AUTH_JWT_ALGORITHM: ${AUTH_JWT_ALGORITHM:-HS256}
   AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-its-tech-system}
 
+x-feast-environment: &feast-environment
+  FEAST_POSTGRES_HOST: ${FEAST_POSTGRES_HOST:-postgres}
+  FEAST_POSTGRES_PORT: ${FEAST_POSTGRES_PORT:-5432}
+  FEAST_POSTGRES_DB: ${POSTGRES_DB:-its}
+  FEAST_POSTGRES_USER: ${POSTGRES_USER:-its}
+  FEAST_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-its_password}
+
+x-feast-service: &feast-service
+  image: its/feast:${FEAST_VERSION:-0.67.0}
+  build:
+    context: .
+    dockerfile: infra/feast/Dockerfile
+    args:
+      FEAST_VERSION: ${FEAST_VERSION:-0.67.0}
+  environment: *feast-environment
+  volumes:
+    - feast-data:/opt/app-root/src/feature_repo/data
+
 x-observability-environment: &observability-environment
   OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-true}
   OBSERVABILITY_ENVIRONMENT: ${OBSERVABILITY_ENVIRONMENT:-dev}
@@ -100,8 +118,10 @@ services:
       TINVEST_TOKEN: ${TINVEST_TOKEN:-}
       TINKOFF_INVEST_API_TOKEN: ${TINKOFF_INVEST_API_TOKEN:-}
       DATA_BACKEND_STOCKS_TTL_MINUTES: ${DATA_BACKEND_STOCKS_TTL_MINUTES:-30}
+      TINVEST_FEAST_DATA_DIR: ${TINVEST_FEAST_DATA_DIR:-}
     volumes:
       - t-invest-cache:/app/its/data
+      - feast-data:/opt/app-root/src/feature_repo/data
     expose:
       - "8000"
     depends_on:
@@ -119,6 +139,99 @@ services:
     depends_on:
       - data-backend
 
+  feast-init:
+    <<: *feast-service
+    command: ["sh", "-ec", "python t_invest.py && exec feast apply"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  feast:
+    <<: *feast-service
+    command: ["feast", "serve", "--host", "0.0.0.0", "--port", "6566"]
+    expose:
+      - "6566"
+    depends_on:
+      feast-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:6566/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  feast-ui:
+    <<: *feast-service
+    command: ["feast", "ui", "--host", "0.0.0.0", "--port", "8888"]
+    ports:
+      - "${FEAST_UI_PORT:-8888}:8888"
+    depends_on:
+      feast-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8888/projects-list.json')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.0
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --workers
+      - "1"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --serve-artifacts
+      - --artifacts-destination
+      - /mlflow/artifacts
+    environment:
+      MLFLOW_SERVER_ALLOWED_HOSTS: "localhost:*,127.0.0.1:*,mlflow:5000"
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5001}:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  jupyter:
+    build: ./infra/jupyter
+    environment:
+      # Empty/unset means Jupyter generates a random token (printed in container logs).
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN:-}
+      DATA_BACKEND_BASE_URL: http://data-backend:8000/api/v1
+      TECH_SYSTEM_BASE_URL: http://tech-system-backend:8000/api/v1
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    ports:
+      - "127.0.0.1:${JUPYTER_PORT:-8889}:8888"
+    volumes:
+      - jupyter-notebooks:/home/modeler/work
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      data-backend:
+        condition: service_started
+      tech-system-backend:
+        condition: service_started
+    restart: unless-stopped
+
   strategy-backend:
     build:
       context: .
@@ -130,6 +243,7 @@ services:
         - *auth-jwt-environment
         - *observability-environment
       DATA_BACKEND_BASE_URL: http://data-backend:8000/api/v1
+      MLFLOW_TRACKING_URI: http://mlflow:5000
       STRATEGY_TEST_CACHE_DIR: /app/its/data/strategy_tests/cpcv
       STRATEGY_WF_CACHE_DIR: /app/its/data/strategy_tests/walk_forward
       STRATEGY_BACKTEST_CACHE_DIR: /app/its/data/strategy_tests/backtest
@@ -535,10 +649,14 @@ services:
     build:
       context: .
       dockerfile: ui/launchpad-ui/Dockerfile
+      args:
+        VITE_JUPYTER_PORT: ${JUPYTER_PORT:-8889}
+        VITE_MLFLOW_PORT: ${MLFLOW_PORT:-5001}
     expose:
       - "80"
     depends_on:
       - data-ui
+      - feast-ui
       - strategy-ui
       - ga-ui
       - execution-ui
@@ -554,6 +672,8 @@ services:
     depends_on:
       - data-backend
       - data-ui
+      - feast
+      - feast-ui
       - strategy-backend
       - strategy-ui
       - ga-backend
@@ -574,5 +694,8 @@ volumes:
   opensearch-data:
   glitchtip-postgres-data:
   t-invest-cache:
+  feast-data:
+  mlflow-data:
+  jupyter-notebooks:
   strategy-test-cache:
   ga-cache:

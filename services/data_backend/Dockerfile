@@ -26,6 +26,7 @@ RUN poetry config virtualenvs.create false \
 
 COPY its ./its
 COPY services ./services
+COPY jobs ./jobs
 
 # Either service can be the first to mount the shared named volume.
 RUN install -d -o 1001 -g 0 /opt/app-root/src/feature_repo/data \

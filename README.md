@@ -183,6 +183,7 @@ docker compose up -d --build data-backend feast feast-ui
 | --- | --- | --- |
 | `t_invest_prices` | `figi`, `candle_interval` (например, `CANDLE_INTERVAL_DAY`) | Начало свечи плюс её интервал. Поле `time` хранит начало свечи, `is_complete` — признак завершения. |
 | `t_invest_dividends` | `figi` | Дата выплаты `payment_date`. |
+| `t_invest_daily_ohlc_changes` | `figi`, `candle_interval` | Конец дневной свечи. Четыре процентных изменения OHLC, рассчитываются задачей из `jobs/`. |
 
 Пока одна из двух таблиц пуста, запрашивай каждую view отдельно. В Feast
 0.67 совместный исторический запрос к заполненной и пустой view может завершиться
@@ -209,21 +210,38 @@ PY
 Для online API материализуй загруженный диапазон, например
 `docker compose exec feast feast materialize --views t_invest_prices 2025-01-01T00:00:00 2025-02-01T00:00:00`.
 
+### Расчёт признаков для обучения
+
+В каталоге `jobs/` находятся задачи загрузки признаков. Первая задача
+`load_daily_ohlc_changes` читает дневные свечи из Data Hub и записывает в Feast
+группу `t_invest_daily_ohlc_changes`: изменения `open`, `high`, `low`, `close`
+относительно предыдущей завершённой торговой свечи в процентах
+(`100 * (today / previous - 1)`, значение `5.0` означает рост на 5%).
+В ноутбуке группа доступна через `hub.load("daily_ohlc_changes", source="feast", ...)`.
+Команды запуска, время доступности признаков и примеры — в [jobs/README.md](jobs/README.md).
+
+Задача `jobs.load_hourly_ohlcv_lags` загружает часовые свечи TRNFP (TQBR)
+и группу `t_invest_hourly_ohlcv_lags`: процентные изменения OHLCV за 1–7 суток
+по 24 часа и маркеры дня недели/часа по Москве. Ноутбук
+`trnfp_hourly_price_windows.ipynb` обучает модель будущих минимумов/максимумов
+за 24, 48 и 72 часа, проверяет её на 2026 году и регистрирует в MLflow.
+
 ## Обучение и регистрация ML-модели
 
 JupyterLab и MLflow входят в стандартный локальный стек. Чтобы обновить
 существующую установку, пересобери сервисы из корня репозитория.
 
 ```bash
-docker compose up -d --build mlflow jupyter strategy-backend launchpad-ui nginx-gateway
+docker compose up -d --build data-backend mlflow jupyter strategy-backend launchpad-ui nginx-gateway
 ```
 
 1. Открой JupyterLab из Launchpad под ролью Quant Researcher. При первом входе
    получи токен командой `docker compose exec jupyter jupyter server list` и введи
    его на странице входа JupyterLab.
-2. Открой `next_day_return.ipynb`, выбери FIGI и период истории, выполни ячейки
-   по порядку. При запросе данных введи email и пароль ITS. Нужны право
-   `data.prices.read` и настроенный в Data Hub токен T-Invest. Ноутбук получает
+2. В Jupyter открой папку `examples` уровнем выше `work`, затем
+   `next_day_return.ipynb`, выбери FIGI и период истории, выполни ячейки
+   по порядку. `DataHub()` получает адрес и доступ на чтение из окружения
+   автоматически. В Data Hub должен быть настроен токен T-Invest. Ноутбук получает
    завершённые дневные свечи через API, обучает регрессию Ridge и оценивает её
    на более позднем периоде.
 3. В Launchpad открой «Реестр ML-моделей», выбери `its-next-day-return` и версию.
@@ -246,6 +264,59 @@ predicted_returns = model.predict(features)
 Launchpad для обновления ссылок. Ноутбуки хранятся в томе `jupyter-notebooks`,
 эксперименты, версии и артефакты — в `mlflow-data`. Это общее рабочее
 пространство для одного локального пользователя. [Документация MLflow Model Registry](https://mlflow.org/docs/latest/ml/model-registry/workflow/)
+
+### Данные в ноутбуке без настройки подключений
+
+Новый пример `ohlc_next_day_return.ipynb` обучает Random Forest на четырёх
+процентных признаках из Feast, проверяет модель на более позднем периоде и
+регистрирует версию `its-ohlc-next-day-return` в MLflow. В ноутбуке сохраняются
+метрики двух базовых прогнозов, исходные признаки и предсказания. Перед запуском
+загрузи группу `daily_ohlc_changes` задачей из `jobs/`.
+
+В конце этого ноутбука раздел «Forecast the next closing price from recent data»
+читает последние 90 дней и сохранённую версию модели, рассчитывает следующую цену
+закрытия как `last_close * (1 + prediction_pct / 100)` и строит график.
+Свежие признаки предварительно загружаются той же задачей из `jobs/`.
+Прогноз и график сохраняются рядом с ноутбуком в CSV, PNG и SVG.
+
+Встроенная библиотека доступна в Jupyter после пересборки. Пример
+`examples/data_hub.ipynb` показывает каталог, выбор признаков, Feast и подготовку
+обучающей и тестовой выборок. Сохраняй свои ноутбуки в `work`.
+
+```python
+from its.data_hub import DataHub
+
+hub = DataHub()
+data = hub.prices(
+    tickers=["SBER"],
+    start="2024-01-01",
+    end="2024-12-31",
+    features=["close", "volume"],
+)
+train, test = hub.train_test(data, split="2024-10-01")
+```
+
+`hub.catalog()` показывает доступные наборы и признаки; `hub.dividends(...)`
+загружает дивиденды. Границы периода включены и относятся к Europe/Moscow,
+временные столбцы результата — UTC. К выбранным признакам сохраняются время и
+идентификаторы инструмента. Разделение хронологическое; если метка использует
+будущие данные, передай её время через `target_time_column`, чтобы исключить
+обучающие строки с метками, попадающими в тестовый период.
+
+Для чтения уже записанных offline-строк Feast используй тот же вызов с
+`source="feast"` и `figis=["BBG004730N88"]` вместо тикеров. Data Hub читает
+общий том, а notebook не получает доступ к БД. Для наполнения тома включи
+`TINVEST_FEAST_DATA_DIR`, как описано выше, и загрузи историю через Data Hub.
+Период offline-цен фильтруется по времени окончания свечи `event_timestamp`;
+`time` хранит её начало. Это чтение строк за период; point-in-time join Feast
+не выполняется. Время выплаты дивидендов не определяет доступность объявления.
+
+Compose автоматически создаёт постоянный ключ с правами только на чтение
+данных в томе `data-hub-access`; Jupyter и Data Backend монтируют его только
+для чтения. Настраивать пароль или подключение в ячейках не требуется. За пределами
+Compose библиотека использует `DATA_BACKEND_BASE_URL` и `DATA_HUB_TOKEN`
+(обычный access token ITS); обновление истёкшего пользовательского JWT выполняет
+вызывающая среда. При смене порта gateway задай адрес явно.
 
 ## Структура
 

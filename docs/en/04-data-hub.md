@@ -120,6 +120,8 @@ Main endpoints:
 | --- | --- |
 | `GET /api/data/health` | status check |
 | `GET /api/data/sources` | source list |
+| `GET /api/data/datasets` | live and offline datasets with selectable fields |
+| `GET /api/data/features/{dataset}` | registered Feast offline rows by event time |
 | `GET /api/data/stocks` | stock list |
 | `GET /api/data/currencies` | currency list |
 | `GET /api/data/instruments` | unified tradable-instrument reference |
@@ -130,6 +132,63 @@ Main endpoints:
 | `GET /api/data/rss` | news from RSS storage |
 | `POST /api/data/rss/load` | load RSS sources into the DB |
 | `GET /api/data/docs` | Swagger |
+
+## Notebook Access
+
+The local Jupyter service includes `its.data_hub`. Rebuild `data-backend` and
+`jupyter` to enable it; Compose initializes the read-only workspace credential
+automatically. Open `examples/data_hub.ipynb` from the Jupyter home directory for
+a walkthrough. Fresh examples live outside the persistent `work` directory;
+save your own notebooks in `work`.
+
+```python
+from its.data_hub import DataHub
+
+hub = DataHub()
+hub.catalog()  # datasets, sources, identifiers, selectable features
+data = hub.prices(
+    tickers=["SBER"], start="2024-01-01", end="2024-12-31",
+    features=["close", "volume"],
+)
+train, test = hub.train_test(data, split="2024-10-01")
+```
+
+Both bounds are inclusive Europe/Moscow dates. Returned DataFrames retain time
+and instrument columns and use UTC timestamps. Completed daily candles are the
+default. `hub.dividends(...)` uses the same period and feature arguments.
+`hub.load("prices", ...)` is the general form. Connections stay in Data Hub;
+the notebook runtime supplies its endpoint and credential.
+
+Training rows precede the split, test rows start at the split, and equal timestamps
+stay together across instruments. For future targets, pass a column containing
+the target observation time as `target_time_column="target_time"`; training rows
+whose labels reach the test period are removed. The helper does not generate
+features or labels or fill missing observations.
+
+Use `source="feast"` and `figis=["BBG004730N88"]` to read the registered
+`t_invest_prices` or `t_invest_dividends` offline tables through Data Hub. The
+mirror must already contain the requested history: set `TINVEST_FEAST_DATA_DIR`,
+recreate Data Backend, and request the history through the live adapter first.
+Offline prices are filtered by candle-end `event_timestamp`, while `time` is the
+candle start. These are event-time range reads, without Feast point-in-time
+joins, broker fallback, or automatic backfill. Dividend payment dates do not
+establish when announcements became known. Use event timestamps when splitting
+offline rows; the SDK selects that column automatically.
+
+The `daily_ohlc_changes` dataset reads the Feast view
+`t_invest_daily_ohlc_changes`, populated by the batch job in
+[`jobs/`](../../jobs/README.md). Its four `*_pct_change_1d` fields use
+`100 * (current / previous - 1)` per FIGI and completed trading candle, so `5.0`
+means a 5% increase. Load it with `hub.load("daily_ohlc_changes", source="feast", ...)`.
+It uses the same candle-end availability timestamps as daily prices. The job's
+date range selects candle dates; notebook offline queries select event dates.
+
+Compose stores the generated credential in `data-hub-access` and mounts it read
+only into Jupyter and Data Backend. It grants only data source, instrument,
+price, and dividend reads in Data Backend. Other services still require user
+authentication. Outside Compose, configure `DATA_BACKEND_BASE_URL` and
+`DATA_HUB_TOKEN` with an ITS access token in the calling environment; the caller
+renews expired user tokens.
 
 ## Supported Candle Intervals
 

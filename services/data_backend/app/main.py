@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 from t_tech.invest import AsyncClient, CandleInterval
 
 from its.authz.context import AuthContext
-from its.authz.dependencies import require_permissions
+from its.authz.dependencies import get_auth_context, require_permissions
 from its.authz.permissions import Permissions
+from its.data_hub.access import get_data_hub_auth_context
+from its.data_hub.api import router as data_hub_router
 from its.data_loader.custom_bar.gold_bar import (
     build_custom_gold_bars,
     build_gold_bar_types,
@@ -215,6 +217,8 @@ def create_app() -> FastAPI:
         docs_url=f"{API_PREFIX}/docs",
         openapi_url=f"{API_PREFIX}/openapi.json",
     )
+    app.dependency_overrides[get_auth_context] = get_data_hub_auth_context
+    app.include_router(data_hub_router)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

@@ -102,6 +102,15 @@ services:
       postgres:
         condition: service_healthy
 
+  data-hub-access-init:
+    image: python:3.12-slim
+    command: ["python", "/opt/init_data_hub_access.py"]
+    network_mode: none
+    volumes:
+      - ./infra/jupyter/init_data_hub_access.py:/opt/init_data_hub_access.py:ro
+      - data-hub-access:/run/its-data-hub
+    restart: "no"
+
   data-backend:
     build:
       context: .
@@ -119,16 +128,41 @@ services:
       TINKOFF_INVEST_API_TOKEN: ${TINKOFF_INVEST_API_TOKEN:-}
       DATA_BACKEND_STOCKS_TTL_MINUTES: ${DATA_BACKEND_STOCKS_TTL_MINUTES:-30}
       TINVEST_FEAST_DATA_DIR: ${TINVEST_FEAST_DATA_DIR:-}
+      DATA_HUB_FEAST_DATA_DIR: /opt/app-root/src/feature_repo/data
+      DATA_HUB_TOKEN_FILE: /run/its-data-hub/token
     volumes:
       - t-invest-cache:/app/its/data
       - feast-data:/opt/app-root/src/feature_repo/data
+      - data-hub-access:/run/its-data-hub:ro
     expose:
       - "8000"
     depends_on:
+      data-hub-access-init:
+        condition: service_completed_successfully
       db-migrations:
         condition: service_completed_successfully
       event-log-postgres:
         condition: service_healthy
+
+  feature-jobs:
+    profiles: ["jobs"]
+    build:
+      context: .
+      dockerfile: services/data_backend/Dockerfile
+    entrypoint: ["python", "-m", "jobs.load_daily_ohlc_changes"]
+    environment:
+      DATA_BACKEND_BASE_URL: http://data-backend:8000/api/v1
+      DATA_HUB_TOKEN_FILE: /run/its-data-hub/token
+      DATA_HUB_FEAST_DATA_DIR: /opt/app-root/src/feature_repo/data
+    volumes:
+      - feast-data:/opt/app-root/src/feature_repo/data
+      - data-hub-access:/run/its-data-hub:ro
+    depends_on:
+      data-hub-access-init:
+        condition: service_completed_successfully
+      data-backend:
+        condition: service_started
+    restart: "no"
 
   data-ui:
     build:
@@ -212,18 +246,24 @@ services:
     restart: unless-stopped
 
   jupyter:
-    build: ./infra/jupyter
+    build:
+      context: .
+      dockerfile: infra/jupyter/Dockerfile
     environment:
       # Empty/unset means Jupyter generates a random token (printed in container logs).
       JUPYTER_TOKEN: ${JUPYTER_TOKEN:-}
       DATA_BACKEND_BASE_URL: http://data-backend:8000/api/v1
+      DATA_HUB_TOKEN_FILE: /run/its-data-hub/token
       TECH_SYSTEM_BASE_URL: http://tech-system-backend:8000/api/v1
       MLFLOW_TRACKING_URI: http://mlflow:5000
     ports:
       - "127.0.0.1:${JUPYTER_PORT:-8889}:8888"
     volumes:
       - jupyter-notebooks:/home/modeler/work
+      - data-hub-access:/run/its-data-hub:ro
     depends_on:
+      data-hub-access-init:
+        condition: service_completed_successfully
       mlflow:
         condition: service_healthy
       data-backend:
@@ -695,6 +735,7 @@ volumes:
   glitchtip-postgres-data:
   t-invest-cache:
   feast-data:
+  data-hub-access:
   mlflow-data:
   jupyter-notebooks:
   strategy-test-cache:

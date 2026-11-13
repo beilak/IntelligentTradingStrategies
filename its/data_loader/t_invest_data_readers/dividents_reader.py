@@ -12,7 +12,11 @@ from t_tech.invest.exceptions import AioRequestError
 
 from its.data_loader import feast_store
 
-from .utils import dataclasses_to_dict, get_max_requests_per_second
+from .utils import (
+    MARKET_TIME_ZONE,
+    dataclasses_to_dict,
+    get_max_requests_per_second,
+)
 
 CACHE_DIR = Path(__file__).resolve().parents[2] / "data"
 CACHE_FILE_PREFIX = "dividends"
@@ -30,10 +34,22 @@ CACHE_METADATA_COLUMNS = [
 
 
 def _normalize_timestamp(value: pd.Timestamp) -> pd.Timestamp:
+    """Keep dividend requests and cache coverage on inclusive market dates."""
     timestamp = pd.Timestamp(value)
     if timestamp.tzinfo is not None:
-        timestamp = timestamp.tz_localize(None)
-    return timestamp
+        timestamp = timestamp.tz_convert(MARKET_TIME_ZONE).tz_localize(None)
+    return timestamp.normalize()
+
+
+def _filter_payment_days(
+    dividends: pd.DataFrame, start_date: pd.Timestamp, end_date: pd.Timestamp
+) -> pd.DataFrame:
+    if "payment_date" not in dividends.columns:
+        return dividends
+    return dividends.loc[
+        (dividends["payment_date"] >= start_date)
+        & (dividends["payment_date"] < end_date + pd.Timedelta(days=1))
+    ].copy()
 
 
 def _coerce_bool(value: object) -> object:
@@ -249,12 +265,7 @@ def read_dividends_from_cache(
     marker_mask = _is_marker_row(filtered_cache)
     cached_dividends = filtered_cache.loc[~marker_mask].copy()
 
-    if "payment_date" in cached_dividends.columns:
-        cached_dividends = cached_dividends.loc[
-            cached_dividends["payment_date"].between(
-                start_date, end_date, inclusive="both"
-            )
-        ].copy()
+    cached_dividends = _filter_payment_days(cached_dividends, start_date, end_date)
 
     missing_ranges = _get_missing_ranges(
         filtered_cache,
@@ -304,6 +315,14 @@ async def _get_dividend(
     end_date: pd.Timestamp,
     client: AsyncClient,
 ):
+    start_date = _normalize_timestamp(start_date)
+    end_date = _normalize_timestamp(end_date)
+    request_start = start_date.tz_localize(MARKET_TIME_ZONE).tz_convert("UTC")
+    request_end = (
+        (end_date + pd.Timedelta(days=1))
+        .tz_localize(MARKET_TIME_ZONE)
+        .tz_convert("UTC")
+    )
     response = []
     retry_attempts = 10
 
@@ -311,8 +330,8 @@ async def _get_dividend(
         try:
             divs: GetDividendsResponse = await client.instruments.get_dividends(
                 figi=figi,
-                from_=start_date,
-                to=end_date,
+                from_=request_start,
+                to=request_end,
             )
             response = [dividend for dividend in divs.dividends]
             break
@@ -349,14 +368,7 @@ async def _get_dividend(
     if "dividend_type" in dividends.columns:
         dividends = dividends.loc[dividends["dividend_type"] != "Cancelled"].copy()
 
-    if "payment_date" in dividends.columns:
-        dividends = dividends.loc[
-            (dividends["payment_date"].notna())
-            & (dividends["payment_date"] > start_date)
-            & (dividends["payment_date"] < end_date + pd.Timedelta(days=1))
-        ].copy()
-
-    return dividends
+    return _filter_payment_days(dividends, start_date, end_date)
 
 
 async def _download_dividends(
@@ -396,7 +408,9 @@ async def _download_dividends(
             # If the concurrent runner fails (network/library issue), fall
             # back to sequential execution so we still generate marker rows
             # for every requested range and persist coverage to cache.
-            logger.warning("aiometer.run_all failed, falling back to sequential fetch: {}", exc)
+            logger.warning(
+                "aiometer.run_all failed, falling back to sequential fetch: {}", exc
+            )
             raw_dividends = []
             for job in jobs:
                 try:
@@ -459,6 +473,7 @@ async def get_dividends(
     token: str,
     max_per_second: float | None = None,
 ) -> pd.DataFrame:
+    """Load dividends for inclusive Moscow dates, consistently across cache hits."""
     start_date = _normalize_timestamp(start_date)
     end_date = _normalize_timestamp(end_date)
     unique_figis = list(dict.fromkeys(figis))
@@ -488,6 +503,7 @@ async def get_dividends(
     all_dividends = pd.concat(
         [cached_dividends, downloaded_dividends], ignore_index=True
     )
+    all_dividends = _filter_payment_days(all_dividends, start_date, end_date)
 
     if not all_dividends.empty:
         all_dividends = (

@@ -245,6 +245,26 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  model-jobs:
+    profiles: ["jobs"]
+    build:
+      context: .
+      dockerfile: infra/jupyter/Dockerfile
+    entrypoint: ["python", "-m", "jobs.train_trnfp_monthly"]
+    environment:
+      DATA_BACKEND_BASE_URL: http://data-backend:8000/api/v1
+      DATA_HUB_TOKEN_FILE: /run/its-data-hub/token
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - data-hub-access:/run/its-data-hub:ro
+      - jupyter-notebooks:/home/modeler/work
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      data-backend:
+        condition: service_started
+    restart: "no"
+
   jupyter:
     build:
       context: .

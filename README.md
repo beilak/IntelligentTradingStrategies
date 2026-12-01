@@ -258,6 +258,13 @@ model = load_registered_model("its-next-day-return", version=1)
 predicted_returns = model.predict(features)
 ```
 
+Для месячного переобучения TRNFP доступна серия
+`its-trnfp-hourly-price-windows-monthly`: отдельная версия обучается на одном
+месяце и применяется только к следующему. `MonthlyModelLoader` выбирает модель
+по дате симуляции: для мая 2023 года — модель, обученную на апреле 2023 года.
+Подробности запуска, защиты от утечки и закрепления версий в бэктестах:
+[jobs/MONTHLY_MODELS.md](jobs/MONTHLY_MODELS.md).
+
 Внутри Compose ноутбук и сервис стратегий используют `http://mlflow:5000`. На
 хосте интерфейсы доступны через loopback. Порты задаются переменными
 `JUPYTER_PORT` и `MLFLOW_PORT` в `.env`. После их изменения пересобери

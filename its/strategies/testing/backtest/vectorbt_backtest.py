@@ -387,6 +387,11 @@ def _build_core_rebalance_plan(
         train_end = train_prices.index[-1]
         _limit_pipeline_price_context(strategy, train_end)
         prices_close_returns_for_fit = _build_train_returns(train_prices)
+        # Keep the execution date separate from model features. In particular,
+        # the latest training candle may belong to the previous calendar month.
+        prices_close_returns_for_fit.attrs["rebalance_timestamp"] = pd.to_datetime(
+            rebalance_date, utc=True
+        )
 
         try:
             strategy.pipeline.fit(prices_close_returns_for_fit)
@@ -837,6 +842,7 @@ def _is_finite_positive(value: float | None) -> bool:
 
 
 def _limit_pipeline_price_context(strategy: Any, train_end: pd.Timestamp) -> None:
+    cutoff = pd.to_datetime(train_end, utc=True).tz_localize(None)
     pipeline = getattr(strategy, "pipeline", None)
     steps = getattr(pipeline, "steps", [])
     for _, step in steps:
@@ -857,6 +863,4 @@ def _limit_pipeline_price_context(strategy: Any, train_end: pd.Timestamp) -> Non
                 errors="coerce",
                 utc=True,
             ).dt.tz_localize(None)
-            step.asset_universe_prices = limited.loc[
-                limited["time"] <= train_end
-            ].copy()
+            step.asset_universe_prices = limited.loc[limited["time"] <= cutoff].copy()

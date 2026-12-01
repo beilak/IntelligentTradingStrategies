@@ -85,6 +85,11 @@ from its.strategies.models.top_turnover_inverse_volatility import (
     ModelHighTurnoverWithInverseVolatilityBuilder,
     ModelTurnoverWithInverseVolatilityBuilder,
 )
+from its.strategies.models.trnfp_monthly_high_eq import (
+    ModelTRNFPMonthlyHigh1DayWithEQBuilder,
+    ModelTRNFPMonthlyHigh2DayWithEQBuilder,
+    ModelTRNFPMonthlyHigh3DayWithEQBuilder,
+)
 from its.strategies.models.turnover_anomaly_eq import (
     ModelTurnoverAnomalyWithEQBuilder,
     ModelTurnoverAnomalyWithInverseVolatilityBuilder,
@@ -127,6 +132,9 @@ __all__ = [
     "ModelHighTurnoverWithEQBuilder",
     "ModelHighTurnoverWithInverseVolatilityBuilder",
     "ModelPullbackWithEQBuilder",
+    "ModelTRNFPMonthlyHigh1DayWithEQBuilder",
+    "ModelTRNFPMonthlyHigh2DayWithEQBuilder",
+    "ModelTRNFPMonthlyHigh3DayWithEQBuilder",
     "ModelTurnoverAnomalyWithEQBuilder",
     "ModelTurnoverAnomalyWithInverseVolatilityBuilder",
     "ModelTurnoverAutoRegressionWithInverseVolatilityBuilder",

@@ -5,12 +5,13 @@ import json
 import os
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pandas.tseries.frequencies import to_offset
+from pydantic import BaseModel, Field, field_validator
 
 from its.authz.context import AuthContext
 from its.authz.dependencies import require_permissions
@@ -23,6 +24,8 @@ from its.strategies.testing.backtest import (
     read_json,
     read_test_summary,
 )
+from its.strategies.testing.backtest.core import load_registered_trading_strategy
+from its.strategies.testing.cpcv import load_registered_model
 from services.strategy_backend.app.test_runs import (
     TEST_RUNS,
     execute_test_run,
@@ -49,14 +52,26 @@ class BacktestRunRequest(BaseModel):
     interval: str = "CANDLE_INTERVAL_DAY"
     class_code: str = "TQBR"
     trading_start_date: date | None = None
-    rebalance_freq: str = "3ME"
+    rebalance_freq: Annotated[int, Field(gt=0, strict=True)] | str = "3ME"
     rebalance_on: str = "last"
     init_cash: float = Field(default=1_000_000.0, gt=0)
     fees: float = Field(default=0.0008, ge=0)
     slippage: float = Field(default=0.0, ge=0)
-    freq: str = "1D"
+    freq: str | None = None
     rolling_window: int = Field(default=252, ge=2, le=2000)
     tax_rate: float = Field(default=0.13, ge=0, le=1)
+
+    @field_validator("rebalance_freq")
+    @classmethod
+    def validate_rebalance_freq(cls, value: int | str) -> int | str:
+        if isinstance(value, str):
+            try:
+                valid = to_offset(value).n > 0
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("Use a positive candle count or time offset.")
+        return value
 
 
 @router.get("/tests")
@@ -101,12 +116,14 @@ async def run_backtest_test(
         )
     ),
 ) -> dict[str, Any]:
+    request, tickers = prepare_model_backtest(model_name, request)
     return await run_backtest_flow(
         subject_name=model_name,
         request=request,
         output_path=cache_path(model_name, request.test_name),
         report_factory=generate_backtest_report,
         authorization=http_request.headers.get("authorization"),
+        tickers=tickers,
     )
 
 
@@ -125,6 +142,7 @@ async def start_backtest_run(
         )
     ),
 ) -> dict[str, Any]:
+    request, tickers = prepare_model_backtest(model_name, request)
     return public_test_run(
         queue_backtest_run(
             subject_name=model_name,
@@ -133,6 +151,7 @@ async def start_backtest_run(
             report_factory=generate_backtest_report,
             authorization=http_request.headers.get("authorization"),
             background_tasks=background_tasks,
+            tickers=tickers,
         )
     )
 
@@ -170,6 +189,7 @@ def queue_backtest_run(
     report_factory: Any,
     authorization: str | None,
     background_tasks: BackgroundTasks,
+    tickers: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     validate_backtest_request(request)
     return queue_test_run(
@@ -184,6 +204,7 @@ def queue_backtest_run(
             "output_path": output_path,
             "report_factory": report_factory,
             "authorization": authorization,
+            "tickers": tickers,
         },
         background_tasks=background_tasks,
     )
@@ -214,6 +235,48 @@ def validate_backtest_request(request: BacktestRunRequest) -> None:
         )
 
 
+def prepare_model_backtest(
+    model_name: str, request: BacktestRunRequest
+) -> tuple[BacktestRunRequest, tuple[str, ...]]:
+    return _prepare_backtest_request(
+        model_name, request, load_registered_model(model_name)
+    )
+
+
+def prepare_trading_strategy_backtest(
+    strategy_name: str, request: BacktestRunRequest
+) -> tuple[BacktestRunRequest, tuple[str, ...]]:
+    return _prepare_backtest_request(
+        strategy_name, request, load_registered_trading_strategy(strategy_name)
+    )
+
+
+def _prepare_backtest_request(
+    name: str, request: BacktestRunRequest, builder: type[Any]
+) -> tuple[BacktestRunRequest, tuple[str, ...]]:
+    defaults = getattr(builder, "BACKTEST_DEFAULTS", {})
+    request = request.model_copy(
+        update={
+            key: value
+            for key, value in defaults.items()
+            if key not in request.model_fields_set
+        }
+    )
+    required_interval = getattr(builder, "REQUIRED_CANDLE_INTERVAL", None)
+    if required_interval and request.interval != required_interval:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name} requires candle interval {required_interval}.",
+        )
+    required_class_code = getattr(builder, "REQUIRED_CLASS_CODE", None)
+    if required_class_code and request.class_code.upper() != required_class_code:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name} requires class code {required_class_code}.",
+        )
+    return request, getattr(builder, "BACKTEST_TICKERS", ())
+
+
 async def run_backtest_flow(
     *,
     subject_name: str,
@@ -221,10 +284,11 @@ async def run_backtest_flow(
     output_path: Path,
     report_factory: Any,
     authorization: str | None,
+    tickers: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     validate_backtest_request(request)
 
-    stocks = await fetch_stocks(request, authorization=authorization)
+    stocks = await fetch_stocks(request, authorization=authorization, tickers=tickers)
     figis = [item["figi"] for item in stocks if item.get("figi")]
     if not figis:
         raise HTTPException(status_code=404, detail="No assets found for Backtesting.")
@@ -237,6 +301,8 @@ async def run_backtest_flow(
     settings = request.model_dump(mode="json")
     if settings.get("trading_start_date") is None:
         settings["trading_start_date"] = settings["start_date"]
+    if settings["freq"] is None:
+        settings["freq"] = "1h" if request.interval == "CANDLE_INTERVAL_HOUR" else "1D"
     result = await asyncio.to_thread(
         report_factory,
         subject_name,
@@ -255,20 +321,24 @@ async def run_backtest_flow(
 
 
 async def fetch_stocks(
-    request: BacktestRunRequest, *, authorization: str | None
+    request: BacktestRunRequest,
+    *,
+    authorization: str | None,
+    tickers: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     return await fetch_stocks_by_class_code(
-        request.class_code, authorization=authorization
+        request.class_code, authorization=authorization, tickers=tickers
     )
 
 
 async def fetch_stocks_by_class_code(
-    class_code: str, *, authorization: str | None
+    class_code: str, *, authorization: str | None, tickers: tuple[str, ...] = ()
 ) -> list[dict[str, Any]]:
+    params = [("class_code", class_code), *(("tickers", ticker) for ticker in tickers)]
     async with httpx.AsyncClient(timeout=None) as client:
         response = await client.get(
             f"{DATA_BACKEND_BASE_URL}/stocks",
-            params={"class_code": class_code},
+            params=params,
             headers=auth_headers(authorization),
         )
     payload = handle_data_response(response)
@@ -318,7 +388,12 @@ async def fetch_prices(
             headers=auth_headers(authorization),
         )
     payload = handle_data_response(response)
-    return pd.DataFrame(payload.get("items", []))
+    prices = pd.DataFrame(payload.get("items", []))
+    # Broker responses omit interval metadata; retain the requested interval so
+    # hourly ML strategies can reject incompatible daily/minute inputs.
+    if "candle_interval" not in prices:
+        prices["candle_interval"] = request.interval
+    return prices
 
 
 async def fetch_dividends(

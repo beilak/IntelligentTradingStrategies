@@ -18,6 +18,7 @@ from its.db.models.strategy import TradingStrategyProductionState
 from its.db.session import get_session
 from its.event_log.integration import install_event_log
 from its.observability import install_observability
+from its.strategies_model.core.trading_strategy import TradingStrategyBuilder
 from services.strategy_backend.app.backtest import router as backtest_router
 from services.strategy_backend.app.comparison import router as comparison_router
 from services.strategy_backend.app.cpcv import router as cpcv_router
@@ -146,8 +147,10 @@ def create_app() -> FastAPI:
             if info["id"] != "strategy_model"
         ]
         model_obj = import_object(model_item["module"], model_item["name"])
+        backtest_defaults = getattr(model_obj, "BACKTEST_DEFAULTS", None)
         return {
             **model_item,
+            **({"backtest_defaults": backtest_defaults} if backtest_defaults else {}),
             "composition": inspect_model_composition(model_obj, component_groups),
             "component_groups": component_groups,
             "future_reports": [
@@ -215,6 +218,7 @@ def create_app() -> FastAPI:
             ),
         ]
         strategy_obj = import_object(strategy_item["module"], strategy_item["name"])
+        backtest_defaults = getattr(strategy_obj, "BACKTEST_DEFAULTS", None)
         state = session.execute(
             select(TradingStrategyProductionState).where(
                 TradingStrategyProductionState.strategy_name == strategy_name
@@ -222,6 +226,7 @@ def create_app() -> FastAPI:
         ).scalar_one_or_none()
         return {
             **strategy_item,
+            **({"backtest_defaults": backtest_defaults} if backtest_defaults else {}),
             "composition": inspect_trading_strategy_composition(
                 strategy_obj,
                 component_groups,
@@ -447,7 +452,12 @@ def inspect_trading_strategy_composition(
     strategy_obj: Any,
     component_groups: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    source = get_source(strategy_obj)
+    source = "\n\n".join(
+        get_source(builder).rstrip()
+        for builder in reversed(strategy_obj.__mro__)
+        if builder is not TradingStrategyBuilder
+        and issubclass(builder, TradingStrategyBuilder)
+    )
     helper_names = {
         "PositionContext",
         "PositionExitDecision",

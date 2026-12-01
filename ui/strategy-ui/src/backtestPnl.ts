@@ -21,11 +21,16 @@ export function buildBacktestPnlReport(
         );
     }
 
-    const allPoints = [...result.equity_curve.points]
+    const sortedPoints = [...result.equity_curve.points]
         .filter((point) => Number.isFinite(point.value))
         .sort((left, right) => left.time.localeCompare(right.time));
-    const firstIndex = allPoints.findIndex((point) => dateOnly(point.time) >= from);
-    const selected = allPoints.filter((point) => {
+    const closingNavByDate = new Map<string, (typeof sortedPoints)[number]>();
+    for (const point of sortedPoints) {
+        closingNavByDate.set(dateOnly(point.time), point);
+    }
+    const dailyPoints = [...closingNavByDate.values()];
+    const firstIndex = dailyPoints.findIndex((point) => dateOnly(point.time) >= from);
+    const selected = dailyPoints.filter((point) => {
         const date = dateOnly(point.time);
         return date >= from && date <= to;
     });
@@ -39,7 +44,7 @@ export function buildBacktestPnlReport(
 
     const openingNav =
         firstIndex > 0
-            ? allPoints[firstIndex - 1].value
+            ? dailyPoints[firstIndex - 1].value
             : (result.pnl_source?.initial_nav ??
               result.metadata.settings.init_cash);
     const endingNav = selected[selected.length - 1].value;

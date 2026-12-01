@@ -15,6 +15,9 @@ from its.strategies.core.signals.extremum_range_long_signal import (
 from its.strategies.core.signals.long_only_cross_sectional_momentum import (
     LongOnlyCrossSectionalMomentumSignal,
 )
+from its.strategies.core.signals.monthly_high_window_signal import (
+    MonthlyHighWindowSignal,
+)
 from its.strategies.core.signals.pass_signals import KeepAllSignal
 from its.strategies.core.signals.price_breakout_signal import PriceBreakoutSignal
 from its.strategies.core.signals.pyod_anomaly_signal import PyODAnomalySignal
@@ -33,6 +36,7 @@ __all__ = [
     "ExtremumRangeLongSignal",
     "KeepAllSignal",
     "LongOnlyCrossSectionalMomentumSignal",
+    "MonthlyHighWindowSignal",
     "PriceBreakoutSignal",
     "PyODAnomalySignal",
     "RangeLowProximitySignal",

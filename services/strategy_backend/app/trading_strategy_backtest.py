@@ -17,6 +17,7 @@ from its.strategies.testing.backtest import (
 from services.strategy_backend.app.backtest import (
     BacktestRunRequest,
     enrich_cached_backtest,
+    prepare_trading_strategy_backtest,
     queue_backtest_run,
     run_backtest_flow,
 )
@@ -75,12 +76,14 @@ async def run_trading_strategy_backtest_test(
         )
     ),
 ) -> dict[str, Any]:
+    request, tickers = prepare_trading_strategy_backtest(strategy_name, request)
     return await run_backtest_flow(
         subject_name=strategy_name,
         request=request,
         output_path=cache_path(cache_subject(strategy_name), request.test_name),
         report_factory=generate_trading_strategy_backtest_report,
         authorization=http_request.headers.get("authorization"),
+        tickers=tickers,
     )
 
 
@@ -103,6 +106,7 @@ async def start_trading_strategy_backtest_run(
         )
     ),
 ) -> dict[str, Any]:
+    request, tickers = prepare_trading_strategy_backtest(strategy_name, request)
     return public_test_run(
         queue_backtest_run(
             subject_name=strategy_name,
@@ -111,6 +115,7 @@ async def start_trading_strategy_backtest_run(
             report_factory=generate_trading_strategy_backtest_report,
             authorization=http_request.headers.get("authorization"),
             background_tasks=background_tasks,
+            tickers=tickers,
         )
     )
 

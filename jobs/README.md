@@ -162,3 +162,7 @@ The registered model `its-trnfp-hourly-price-windows` includes its fitted
 imputer, six-output estimator, feature/output contract, coverage report, dataset
 snapshot hash, evaluation predictions, and charts in the linked MLflow run.
 The notebook also saves a latest 24/48/72-hour forecast CSV and chart.
+
+For monthly retraining and strategy backtests that select the previous month's
+model, see [MONTHLY_MODELS.md](MONTHLY_MODELS.md). The job is
+`jobs.train_trnfp_monthly`; the strategy interface is `MonthlyModelLoader`.

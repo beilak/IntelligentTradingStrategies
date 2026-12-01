@@ -151,7 +151,30 @@ const cpcvSettings = ref<CpcvSettings>(defaultCpcvSettings());
 const walkForwardSettings = ref<WalkForwardSettings>(
     defaultWalkForwardSettings(),
 );
+const hourlyCandleInterval = "CANDLE_INTERVAL_HOUR";
+const defaultCalendarRebalance = "3ME";
 const backtestSettings = ref<BacktestSettings>(defaultBacktestSettings());
+let lastBacktestModel: ModelDetail | null = null;
+const isHourlyBacktest = computed(
+    () => backtestSettings.value.interval === hourlyCandleInterval,
+);
+const backtestInterval = computed({
+    get: () => backtestSettings.value.interval,
+    set: (interval: string) => {
+        const wasHourly = isHourlyBacktest.value;
+        const settings = backtestSettings.value;
+        settings.interval = interval;
+        if (isHourlyBacktest.value && !wasHourly) {
+            settings.rebalance_freq = 1;
+            settings.freq = "1h";
+        } else if (wasHourly && !isHourlyBacktest.value) {
+            settings.freq = "1D";
+            if (typeof settings.rebalance_freq === "number") {
+                settings.rebalance_freq = defaultCalendarRebalance;
+            }
+        }
+    },
+});
 const rebalanceFrequencyUnits = [
     "D",
     "B",
@@ -164,7 +187,14 @@ const rebalanceFrequencyUnits = [
     "YE",
 ] as const;
 const rebalanceFrequencyParts = computed(() => {
-    const match = backtestSettings.value.rebalance_freq.match(/^(\d+)([A-Z]+)$/i);
+    const frequency = backtestSettings.value.rebalance_freq;
+    if (typeof frequency === "number") {
+        return {
+            amount: frequency,
+            unit: isHourlyBacktest.value ? "hour" : "candles",
+        };
+    }
+    const match = frequency.match(/^(\d+)([A-Z]+)$/i);
     return {
         amount: match ? Number(match[1]) : 1,
         unit: match?.[2]?.toUpperCase() ?? "ME",
@@ -174,13 +204,24 @@ const rebalanceFrequencyAmount = computed({
     get: () => rebalanceFrequencyParts.value.amount,
     set: (value: number) => {
         const amount = Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : 1;
-        backtestSettings.value.rebalance_freq = `${amount}${rebalanceFrequencyParts.value.unit}`;
+        const { unit } = rebalanceFrequencyParts.value;
+        backtestSettings.value.rebalance_freq =
+            typeof backtestSettings.value.rebalance_freq === "number"
+                ? amount
+                : `${amount}${unit}`;
     },
 });
 const rebalanceFrequencyUnit = computed({
     get: () => rebalanceFrequencyParts.value.unit,
-    set: (value: string) => {
-        backtestSettings.value.rebalance_freq = `${rebalanceFrequencyParts.value.amount}${value}`;
+    set: (unit: string) => {
+        const { amount } = rebalanceFrequencyParts.value;
+        if (unit === "hour") {
+            backtestInterval.value = hourlyCandleInterval;
+            backtestSettings.value.rebalance_freq = amount;
+            return;
+        }
+        backtestSettings.value.rebalance_freq =
+            unit === "candles" ? amount : `${amount}${unit}`;
     },
 });
 const riskModelSettings = ref<RiskModelSettings>(defaultRiskModelSettings());
@@ -775,6 +816,27 @@ async function loadSavedBacktestTests(modelName = selectedModelName.value) {
     }
 }
 
+function openBacktest() {
+    const model = modelDetail.value;
+    if (model && model.name !== lastBacktestModel?.name) {
+        if (model.backtest_defaults || lastBacktestModel?.backtest_defaults) {
+            const { interval, class_code, rebalance_freq, fees } = {
+                ...defaultBacktestSettings(),
+                ...model.backtest_defaults,
+            };
+            const settings = backtestSettings.value;
+            settings.interval = interval;
+            settings.class_code = class_code;
+            settings.rebalance_freq = rebalance_freq;
+            settings.fees =
+                model.backtest_defaults?.fees === undefined ? fees : fees * 100;
+            settings.freq = interval === hourlyCandleInterval ? "1h" : "1D";
+        }
+        lastBacktestModel = model;
+    }
+    showBacktestModal.value = true;
+}
+
 async function openBacktestTest(testName: string) {
     if (!selectedModelName.value) return;
     isBacktestLoading.value = true;
@@ -895,6 +957,7 @@ function backendBacktestSettings(): BacktestSettings {
         fees: backtestSettings.value.fees / 100,
         tax_rate: backtestSettings.value.tax_rate / 100,
         slippage: 0,
+        freq: isHourlyBacktest.value ? "1h" : backtestSettings.value.freq,
     };
 }
 
@@ -1031,7 +1094,7 @@ function defaultBacktestSettings(): BacktestSettings {
         interval: "CANDLE_INTERVAL_DAY",
         class_code: "TQBR",
         trading_start_date: toDateInput(tradingStart),
-        rebalance_freq: "3ME",
+        rebalance_freq: defaultCalendarRebalance,
         rebalance_on: "last",
         init_cash: 1_000_000,
         fees: 0.08,
@@ -1942,7 +2005,7 @@ function polarPoint(cx: number, cy: number, radius: number, ratio: number) {
                                     <button
                                         class="report-btn"
                                         type="button"
-                                        @click="showBacktestModal = true"
+                                        @click="openBacktest"
                                     >
                                         <strong>Backtesting</strong>
                                     </button>
@@ -4331,18 +4394,18 @@ function polarPoint(cx: number, cy: number, radius: number, ratio: number) {
                             /></label>
                             <label>
                                 <span>{{ t.interval }}</span>
-                                <select v-model="backtestSettings.interval">
-                                    <option value="CANDLE_INTERVAL_DAY">
-                                        Day
+                                <select v-model="backtestInterval">
+                                    <option :value="hourlyCandleInterval">
+                                        {{ t.intervalHour }}
                                     </option>
-                                    <option value="CANDLE_INTERVAL_HOUR">
-                                        Hour
+                                    <option value="CANDLE_INTERVAL_DAY">
+                                        {{ t.intervalDay }}
                                     </option>
                                     <option value="CANDLE_INTERVAL_WEEK">
-                                        Week
+                                        {{ t.intervalWeek }}
                                     </option>
                                     <option value="CANDLE_INTERVAL_MONTH">
-                                        Month
+                                        {{ t.intervalMonth }}
                                     </option>
                                 </select>
                             </label>
@@ -4357,15 +4420,30 @@ function polarPoint(cx: number, cy: number, radius: number, ratio: number) {
                                 <div class="frequency-input">
                                     <input
                                         v-model.number="rebalanceFrequencyAmount"
-                                        aria-label="Rebalance frequency value"
+                                        :aria-label="t.rebalanceFrequencyValue"
                                         min="1"
                                         step="1"
                                         type="number"
                                     />
                                     <select
                                         v-model="rebalanceFrequencyUnit"
-                                        aria-label="Rebalance frequency unit"
+                                        :aria-label="t.rebalanceFrequencyUnit"
                                     >
+                                        <option value="hour">
+                                            {{ t.intervalHour }}
+                                        </option>
+                                        <option
+                                            v-if="rebalanceFrequencyUnit === 'candles'"
+                                            value="candles"
+                                        >
+                                            {{ t.rebalanceCandles }}
+                                        </option>
+                                        <option
+                                            v-if="rebalanceFrequencyUnit === 'H'"
+                                            value="H"
+                                        >
+                                            H
+                                        </option>
                                         <option
                                             v-for="unit in rebalanceFrequencyUnits"
                                             :key="unit"
@@ -4378,7 +4456,12 @@ function polarPoint(cx: number, cy: number, radius: number, ratio: number) {
                             </label>
                             <label>
                                 <span>{{ t.rebalanceOn }}</span>
-                                <select v-model="backtestSettings.rebalance_on">
+                                <select
+                                    v-model="backtestSettings.rebalance_on"
+                                    :disabled="
+                                        typeof backtestSettings.rebalance_freq === 'number'
+                                    "
+                                >
                                     <option value="last">last</option>
                                     <option value="first">first</option>
                                 </select>

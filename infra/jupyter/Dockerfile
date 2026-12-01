@@ -10,6 +10,10 @@ RUN apt-get update \
 
 COPY its/__init__.py /opt/its/its/__init__.py
 COPY its/data_hub /opt/its/its/data_hub
+COPY its/modeling /opt/its/its/modeling
+COPY its/strategies/__init__.py /opt/its/its/strategies/__init__.py
+COPY its/strategies/model_registry.py /opt/its/its/strategies/model_registry.py
+COPY jobs /opt/its/jobs
 ENV PYTHONPATH=/opt/its
 
 RUN useradd --create-home --uid 1000 modeler \

@@ -46,6 +46,10 @@ export interface RegistryResponse {
 
 export interface ModelDetail extends RegistryItem {
   production_state?: TradingStrategyProductionState;
+  backtest_defaults?: Partial<Pick<
+    BacktestSettings,
+    "interval" | "class_code" | "rebalance_freq" | "fees"
+  >>;
   composition: {
     steps: Array<{
       step: string;
@@ -244,7 +248,7 @@ export interface BacktestSettings {
   interval: string;
   class_code: string;
   trading_start_date: string;
-  rebalance_freq: string;
+  rebalance_freq: string | number;
   rebalance_on: string;
   init_cash: number;
   fees: number;

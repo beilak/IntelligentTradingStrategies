@@ -14,6 +14,7 @@ from its.strategies.testing.backtest.vectorbt_backtest import (
     backtest_strategies_vectorbt,
 )
 from its.strategies.testing.cpcv import (
+    annualized_factor,
     load_registered_model,
     safe_float,
     timestamp_to_string,
@@ -161,7 +162,16 @@ def build_backtest_payload(
     returns = portfolio.returns()
     drawdown = value / value.cummax() - 1
     rolling_window = int(settings.get("rolling_window", 252))
-    rolling_sharpe = build_rolling_sharpe(returns, rolling_window)
+    is_hourly = settings.get("interval") == "CANDLE_INTERVAL_HOUR"
+    periods_per_year = annualized_factor("CANDLE_INTERVAL_HOUR") if is_hourly else 252
+    rolling_sharpe = build_rolling_sharpe(
+        returns, rolling_window, periods_per_year=periods_per_year
+    )
+    stats = (
+        portfolio.stats(settings={"year_freq": f"{periods_per_year}h"})
+        if is_hourly
+        else portfolio.stats()
+    )
     total_return = safe_float(portfolio.total_return())
     tax_rate = float(settings.get("tax_rate", 0.13))
     execution_events = execution_events_to_records(backtest_result.execution_events)
@@ -202,7 +212,7 @@ def build_backtest_payload(
             "asset_count": len(close.columns),
             **(extra_metadata or {}),
         },
-        "report": backtest_stats_to_rows(portfolio.stats()),
+        "report": backtest_stats_to_rows(stats),
         "summary": [
             {
                 "metric": "Total Return",
@@ -339,11 +349,15 @@ def build_price_matrix(
     return matrix.where(matrix.notna(), base)
 
 
-def build_rolling_sharpe(returns: pd.Series, window: int) -> pd.Series:
+def build_rolling_sharpe(
+    returns: pd.Series, window: int, *, periods_per_year: int = 252
+) -> pd.Series:
     if window <= 1:
         window = 2
     return returns.rolling(window).apply(
-        lambda item: item.mean() / item.std() * (252**0.5) if item.std() else 0,
+        lambda item: (
+            item.mean() / item.std() * (periods_per_year**0.5) if item.std() else 0
+        ),
         raw=False,
     )
 
